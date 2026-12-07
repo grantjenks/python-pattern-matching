@@ -14,7 +14,7 @@ or special syntax.
 pip install patternmatching
 ```
 
-Python 3.10 through 3.14 are supported. The package includes type information.
+Python 3.11 through 3.15 are supported. The package includes type information.
 
 ## Sixty-second tour
 

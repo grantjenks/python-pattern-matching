@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.1 — 2026-12-07
+
+- Drop Python 3.10 (end of life) and add Python 3.15 to CI.
+- Update development dependencies.
+
 ## 4.0.0 — 2026-09-01
 
 - Return an immutable, always-truthy `Match` mapping from successful `match()`

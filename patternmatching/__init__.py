@@ -1530,7 +1530,7 @@ __all__ = [
 # fmt: on
 
 __title__ = 'patternmatching'
-__version__ = '4.0.0'
+__version__ = '4.0.1'
 __build__ = 0x040000
 __author__ = 'Grant Jenks'
 __license__ = 'Apache 2.0'
