@@ -30,4 +30,4 @@ jobs:
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
 
       - name: Run tests
-        run: uv run --locked --extra dev pytest
+        run: uv run --frozen --extra dev pytest
