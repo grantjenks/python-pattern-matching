@@ -1,20 +1,19 @@
 # Python Pattern Matching
 
-> **Composable patterns and regular expressions for Python objects.**
+Write a pattern once and reuse it on Python objects. A pattern can pick a
+field out of a nested record, capture a run of events, or recognize the
+same subtree on both sides of an equation.
 
-Python Pattern Matching is a small, pure-Python library for matching values,
-destructuring records and collections, binding names, applying predicates, and
-expressing regular-expression-style patterns over sequences of arbitrary
-Python objects.
-
-Patterns are ordinary runtime values. There are no import hooks, AST transforms,
-or special syntax.
+[Read the guide](https://grantjenks.com/docs/patternmatching/) ·
+[Try the symbolic differentiator](https://grantjenks.com/docs/patternmatching/symbolic.html) ·
+[API reference](https://grantjenks.com/docs/patternmatching/reference.html)
 
 ```console
 pip install patternmatching
 ```
 
-Python 3.11 through 3.15 are supported. The package includes type information.
+The library is pure Python, has no runtime dependencies, and includes type
+information. Python 3.11 through 3.15 are supported.
 
 ## Sixty-second tour
 
@@ -45,6 +44,24 @@ from patternmatching import bound
 
 assert bound.name == "Ada"
 ```
+
+## One rule for many expressions
+
+Reusing a binding requires equal values. Here a single pattern recognizes
+`u + u` even when each term is a whole expression tree.
+
+```python
+double = ("+", bind.term, bind.term)
+product = ("*", 3, "x")
+hit = match(("+", product, product), double)
+assert hit is not None
+assert ("*", 2, hit.term) == ("*", 2, ("*", 3, "x"))
+```
+
+The [worked example](https://grantjenks.com/docs/patternmatching/symbolic.html)
+turns that idea into a table of rewrite rules. Differentiate `x*x + 3*x + 7`
+in your browser, inspect how it simplifies to `2*x + 3`, or download
+[the Python program](https://github.com/grantjenks/python-pattern-matching/blob/master/examples/symbolic.py).
 
 ## Core patterns
 
@@ -355,6 +372,26 @@ uv run --frozen --extra dev pytest
 The tests include doctests, v4 behavior and concurrency coverage, native/generic
 differential tests, and object-pattern tests adapted from CPython's regular
 expression tests.
+
+### Documentation
+
+Build the site and execute its Python examples from the repository root.
+
+```console
+uv run --no-project --python 3.13 --with sphinx==8.2.3 python docs/build.py
+python -m http.server --bind 127.0.0.1 --directory docs/_build/html
+```
+
+Open [the local guide](http://127.0.0.1:8000/). The build runs Sphinx with
+warnings treated as errors and bundles the current library and
+`examples/symbolic.py` for the interactive case study. It downloads a
+checksum-verified copy of Pyodide on the first build. The browser loads
+Python only when a reader submits a custom expression.
+
+The website serves `docs/_build/html/` separately from PyPI. After a release,
+build from the release tag and sync that directory to the site's
+`docs/patternmatching/` directory. Verify the version in the header and
+run a custom expression to check the browser runtime.
 
 ## License
 

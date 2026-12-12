@@ -10,3 +10,4 @@ dist/
 .venv/
 .ruff_cache/
 .pypirc
+docs/_build/

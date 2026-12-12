@@ -24,6 +24,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 keywords = ["pattern-matching", "regular-expressions", "unification"]
+urls.Documentation = "https://grantjenks.com/docs/patternmatching/"
 urls.Homepage = "https://github.com/grantjenks/python-pattern-matching"
 urls."Issue Tracker" = "https://github.com/grantjenks/python-pattern-matching/issues"
 urls."Source Code" = "https://github.com/grantjenks/python-pattern-matching"
