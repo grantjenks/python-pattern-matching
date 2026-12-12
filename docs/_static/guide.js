@@ -1,9 +1,3 @@
-const menu = document.querySelector(".menu");
-menu.hidden = false;
-menu.addEventListener("click", () => {
-    menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
-});
-
 // A pasted console session should contain only the user's input.
 for (const block of document.querySelectorAll("article .highlight pre")) {
     const button = document.createElement("button");

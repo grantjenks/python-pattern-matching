@@ -1,59 +1,9 @@
-{% extends "basic/layout.html" %}
-{% block htmltitle %}
-  <title>{% if pagename != 'index' %}{{ title|striptags|e }} · {% endif %}{{ project }} {{ release }} documentation</title>
-{% endblock %}
-{% block header %}
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="masthead">
-    <div class="wrap bar">
-      <a class="author" href="https://grantjenks.com/">
-        <img src="{{ pathto('_static/gj-logo.png', 1) }}" width="34" height="34" alt="">
-        Grant Jenks
-      </a>
-      <a class="project" href="{{ pathto('index') }}">{{ project }}</a>
-      <span class="version">{{ release }}</span>
-      <a class="repo" href="https://github.com/grantjenks/python-pattern-matching">GitHub <span aria-hidden="true">↗</span></a>
-      <a class="pypi" href="https://pypi.org/project/patternmatching/">PyPI <span aria-hidden="true">↗</span></a>
-    </div>
-  </header>
-{% endblock %}
-{% block relbar1 %}{% endblock %}
-{% block content %}
-  <div class="wrap frame">
-    <aside>
-      <form class="search" action="{{ pathto('search') }}" method="get" role="search">
-        <input name="q" type="search" placeholder="Search the docs" aria-label="Search the docs" required>
-        <button type="submit" aria-label="Search"><svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M12 12l6 6"></path></svg></button>
-      </form>
-      <button class="menu" hidden aria-expanded="false" aria-controls="guide">Guide</button>
-      <nav id="guide" class="guide" aria-label="Documentation">
-        {% for page, label in [('index','Overview'), ('tutorial','Tutorial'), ('symbolic','Symbolic differentiation'), ('recipes','Recipes'), ('reference','API reference'), ('migration','Moving to version 4'), ('genindex','Index')] %}
-        <a href="{{ pathto(page) }}"{% if page == pagename %} aria-current="page"{% endif %}>{{ label }}</a>
-        {% endfor %}
-      </nav>
-      {% if display_toc %}
-      <nav class="outline" aria-label="On this page">
-        <h2>On this page</h2>
-        {{ toc }}
-      </nav>
-      {% endif %}
-    </aside>
-    <main id="main" role="main">
-      <article>{% block body %}{% endblock %}</article>
-      {% if prev or next %}
-      <nav class="pager" aria-label="More pages">
-        {% if prev %}<a href="{{ prev.link|e }}">← {{ prev.title }}</a>{% endif %}
-        {% if next %}<a class="forward" href="{{ next.link|e }}">{{ next.title }} →</a>{% endif %}
-      </nav>
-      {% endif %}
-    </main>
-  </div>
+{% extends "!layout.html" %}
+
+{% block extrahead %}
+  {{ super() }}
   {% if pagename == 'symbolic' %}
     <script type="application/json" id="examples">{{ presets|tojson }}</script>
     <script src="{{ pathto('_static/calculator.js', 1) }}" defer></script>
   {% endif %}
-{% endblock %}
-{% block relbar2 %}{% endblock %}
-{% block footer %}
-  <footer class="wrap">© {{ copyright }} · <a href="https://github.com/grantjenks/python-pattern-matching/blob/master/LICENSE">Apache 2.0</a> · <a href="https://github.com/grantjenks/python-pattern-matching/tree/master/docs">Documentation source</a></footer>
 {% endblock %}

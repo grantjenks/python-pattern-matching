@@ -378,7 +378,7 @@ expression tests.
 Build the site and execute its Python examples from the repository root.
 
 ```console
-uv run --no-project --python 3.13 --with sphinx==8.2.3 python docs/build.py
+uv run --no-project --python 3.13 --with sphinx==8.2.3 --with gjtheme==1.1.0 --exclude-newer-package gjtheme=2026-12-12T21:24:40Z python docs/build.py
 python -m http.server --bind 127.0.0.1 --directory docs/_build/html
 ```
 

@@ -48,8 +48,9 @@ rule applies. Ordinary Python decides what to do with the captured term.
 Quickstart
 ----------
 
-Install the package on Python 3.11 through 3.15. It's pure Python, includes
-type information, and has no runtime dependencies.
+Install version |release| from `PyPI <https://pypi.org/project/patternmatching/>`_
+on Python 3.11 through 3.15. It's pure Python, includes type information,
+and has no runtime dependencies.
 
 .. code-block:: console
 
@@ -69,40 +70,33 @@ true even when the pattern captures nothing. A mismatch returns ``None``.
    >>> bool(match(event, {"kind": "login"}))
    True
 
+.. _where-to-go-next:
+.. _project-links:
+.. _python-pattern-matching-license:
+
+Python Pattern Matching is written by Grant Jenks and distributed under the
+`Apache License 2.0 <https://github.com/grantjenks/python-pattern-matching/blob/master/LICENSE>`_.
+You can `browse the source code <https://github.com/grantjenks/python-pattern-matching>`_
+or `report an issue <https://github.com/grantjenks/python-pattern-matching/issues>`_.
+
 .. _features:
 
 What can a pattern describe?
 ----------------------------
 
 **A shape inside a larger object.** Pick a few keys from a nested mapping,
-select attributes of a dataclass, or combine both. Put a type in any slot to
-check it, or use a callable to express a condition such as a positive price.
-See :doc:`recipes`.
+:doc:`select attributes of a dataclass <recipes>`, or combine both. Put a
+type in any slot to check it, or use a callable to express a condition
+such as a positive price.
+
+**A rule built at run time.** A pattern is a Python value. You can return one
+from a function, put several in a table, and choose the first rule that
+applies. The :doc:`symbolic differentiator <symbolic>` uses one table for
+all its algebraic identities.
 
 **A run of events.** The operators you know from regular expressions work
 on sequences of Python objects. Capture all the line items between an order
 and its payment, and require both events to carry the same order ID.
-Follow the :doc:`tutorial`.
-
-**A rule built at run time.** A pattern is a Python value. You can return one
-from a function, put several in a table, and choose the first rule that
-applies. The :doc:`symbolic` uses one table for all its algebraic identities.
-
-.. _project-links:
-
-Where to go next
-----------------
-
-- :doc:`reference` gives the call signatures, matching order, and edge cases.
-- :doc:`migration` covers the changes from 3.x and what's new in 4.1.
-- Browse the `source code <https://github.com/grantjenks/python-pattern-matching>`_,
-  `report an issue <https://github.com/grantjenks/python-pattern-matching/issues>`_,
-  or get a release from `PyPI <https://pypi.org/project/patternmatching/>`_.
-
-.. _python-pattern-matching-license:
-
-Python Pattern Matching is written by Grant Jenks and distributed under the
-`Apache License 2.0 <https://github.com/grantjenks/python-pattern-matching/blob/master/LICENSE>`_.
 
 .. toctree::
    :hidden:
