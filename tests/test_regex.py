@@ -69,15 +69,17 @@ def test_either_repr():
     assert repr(pm.either) == 'Either()'
 
 
-@pm.bound.scope()
-def run(*args):
-    pattern, value, result = args
-    if result is None:
-        assert not pm.match(value, pattern)
+def run(pattern, value, expected):
+    result = pm.peek(value, pattern)
+    if expected is None:
+        assert result is None
     else:
-        assert pm.match(value, pattern)
-        del result['_']
-        assert pm.bound == result
+        assert result is not None
+        assert result.end == len(expected['_'])
+        assert value[: result.end] == expected['_']
+        assert result.bindings == {
+            name: part for name, part in expected.items() if name != '_'
+        }
 
 
 def test_basic():

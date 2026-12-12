@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.1.0 — 2026-12-12
+
+- Add `peek()` and `Matcher.peek()` to inspect bindings and the exclusive end
+  offset without updating `bound`. Pass `full=True` to require a full match.
+- Add an optional `Matcher(max_steps=...)` budget and `MatchLimitError` for
+  searches that exhaust it.
+- Use iterative backtracking for sequence expressions. Fix nested repetition
+  counts, empty repeats, end-of-input exclusions, and captures from discarded
+  alternatives. Validate repeat bounds at construction.
+- Add `like(..., strict=True)` to propagate predicate errors. Keep the last
+  unnamed predicate result and enforce equality for repeated explicit names.
+  Apply full regex matching to top-level `fullmatch(value, like(regex))`.
+- Isolate custom cases, nested matches, and concurrent binding scopes. Release
+  the history of temporary matchers and support copying and pickling matchers
+  with serializable bindings.
+- Fix pattern equality and hashing. Avoid stale native translations for mutable
+  patterns and fall back to the generic engine for nested repeats and repeated
+  alternatives.
+
 ## 4.0.1 — 2026-12-07
 
 - Drop Python 3.10 (end of life) and add Python 3.15 to CI.

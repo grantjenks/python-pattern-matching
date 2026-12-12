@@ -4,7 +4,7 @@ import patternmatching
 
 
 def test_version():
-    assert patternmatching.__version__ == "4.0.1"
+    assert patternmatching.__version__ == "4.1.0"
 
 
 def test_typing_marker():

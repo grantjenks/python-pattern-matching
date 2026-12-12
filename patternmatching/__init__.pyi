@@ -1,11 +1,14 @@
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from re import Pattern as RegexPattern
 from types import TracebackType
 from typing import Any, TypeVar
 
 _CallableT = TypeVar("_CallableT", bound=Callable[..., Any])
 
+__version__: str
+__build__: int
 infinity: float
 literal_types: tuple[type[Any], ...]
 like_errors: tuple[type[Exception], ...]
@@ -22,6 +25,7 @@ class Case:
     ) -> None: ...
 
 class Mismatch(Exception): ...
+class MatchLimitError(RuntimeError): ...
 
 class APattern(Sequence[Any]):
     def __getitem__(self, index: int | slice) -> Any: ...
@@ -52,6 +56,7 @@ class Repeat(PatternMixin):
         max: float = infinity,
         greedy: bool = True,
     ) -> None: ...
+    def __rmul__(self, that: Any) -> Repeat: ...
     def __call__(
         self,
         min: int = 0,
@@ -70,12 +75,14 @@ class Group(PatternMixin):
     pattern: Any
     name: Hashable | None
     def __init__(self, pattern: Any = (), name: Hashable | None = None) -> None: ...
+    def __rmul__(self, that: Any) -> Group: ...
     def __call__(self, name: Hashable | None = None, pattern: Any = ()) -> Group: ...
 
 group: Group
 
 class Options(PatternMixin):
     def __init__(self, *options: Any) -> None: ...
+    def __rmul__(self, that: Any) -> Options: ...
     def __call__(self, *options: Any) -> Options: ...
 
 class Either(Options): ...
@@ -99,6 +106,7 @@ class Like:
         str | bytes | RegexPattern[str] | RegexPattern[bytes] | Callable[[Any], Any]
     )
     name: Hashable | None
+    strict: bool
     def __init__(
         self,
         pattern: str
@@ -107,6 +115,7 @@ class Like:
         | RegexPattern[bytes]
         | Callable[[Any], Any],
         name: Hashable | None = "match",
+        strict: bool = False,
     ) -> None: ...
 
 def like(
@@ -116,6 +125,8 @@ def like(
     | RegexPattern[bytes]
     | Callable[[Any], Any],
     name: Hashable | None = "match",
+    *,
+    strict: bool = False,
 ) -> Like: ...
 
 class RecordPattern:
@@ -146,6 +157,11 @@ class Match(Mapping[Hashable, Any]):
     def __iter__(self) -> Iterator[Hashable]: ...
     def __len__(self) -> int: ...
 
+@dataclass(frozen=True, slots=True)
+class MatchResult:
+    bindings: Match
+    end: int | None
+
 class _BoundScope(AbstractContextManager[Bounder]):
     def __enter__(self) -> Bounder: ...
     def __exit__(
@@ -174,18 +190,23 @@ class Bounder:
     def scope(self) -> _BoundScope: ...
 
 class Matcher:
-    cases: Iterable[Case]
+    cases: list[Case]
     bound: Bounder
     native: bool
+    max_steps: int | None
     def __init__(
         self,
         cases: Iterable[Case] | None = None,
         *,
         bound_limit: int | None = 10,
         native: bool = True,
+        max_steps: int | None = None,
     ) -> None: ...
     def match(self, value: Any, pattern: Any) -> Match | None: ...
     def fullmatch(self, value: Any, pattern: Any) -> Match | None: ...
+    def peek(
+        self, value: Any, pattern: Any, *, full: bool = False
+    ) -> MatchResult | None: ...
     def visit(self, value: Any, pattern: Any) -> Any: ...
 
 matcher: Matcher
@@ -193,3 +214,4 @@ bound: Bounder
 
 def match(value: Any, pattern: Any) -> Match | None: ...
 def fullmatch(value: Any, pattern: Any) -> Match | None: ...
+def peek(value: Any, pattern: Any, *, full: bool = False) -> MatchResult | None: ...

@@ -7,10 +7,14 @@ Python pattern matching library.
 import functools
 import inspect
 import re
+from collections import deque, namedtuple
 from collections.abc import Mapping, Sequence
 from contextlib import ContextDecorator
 from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import Enum
 from types import MappingProxyType
+from weakref import WeakKeyDictionary
 
 infinity = float('inf')
 
@@ -21,7 +25,11 @@ class _Record:
     __slots__ = ()
 
     def __init__(self, *args):
-        assert len(self.__slots__) == len(args)
+        if len(self.__slots__) != len(args):
+            raise TypeError(
+                f'{type(self).__name__} expects {len(self.__slots__)} arguments, '
+                f'got {len(args)}'
+            )
         for field, value in zip(self.__slots__, args):
             setattr(self, field, value)
 
@@ -70,14 +78,15 @@ class Mismatch(Exception):
 
 
 def match_predicate(matcher, value, pattern):
-    "Return True if `pattern` has `__match__` attribute."
-    return hasattr(pattern, '__match__')
+    "Use instance hooks. Classes themselves are type patterns."
+    return not isinstance(pattern, type) and callable(
+        getattr(pattern, '__match__', None)
+    )
 
 
 def match_action(matcher, value, pattern):
     "Match `value` by calling `__match__` attribute of `pattern`."
-    attr = getattr(pattern, '__match__')
-    return attr(matcher, value)
+    return pattern.__match__(matcher, value)
 
 
 default_cases.append(Case('__match__', match_predicate, match_action))
@@ -100,16 +109,16 @@ class APattern(Sequence):
     __slots__ = ('_details',)
 
     def __eq__(self, that):
+        if type(self) is not type(that):
+            return NotImplemented
         return self._details == that._details
-
-    def __ne__(self, that):
-        return self._details != that._details
 
     def __hash__(self):
         return hash(self._details)
 
     def __match__(self, matcher, value):
-        return self._match(matcher, value, full=False)
+        state = matcher._state
+        return self._match(matcher, value, full=state.full and state.depth == 1)
 
     def _match(self, matcher, value, *, full):
         """Match `pattern` to `value` with `Pattern` semantics.
@@ -126,114 +135,28 @@ class APattern(Sequence):
         True
 
         """
-        names = matcher.names
-        len_value = len(value)
+        from ._engine import search
 
-        # Life is easier with generators. I tried twice to write "visit"
-        # recursively without success. Consider:
-        #
-        # match('abc', 'a' + 'b' * repeat * group + 'bc')
-        #
-        # Notice the "'b' * repeat" clause is nested within a group
-        # clause. When recursing, the "'b' * repeat" clause will match greedily
-        # against 'abc' at offset 1 but then the whole pattern will fail as
-        # 'bc' does not match at offset 2. So backtracking of the nested clause
-        # is required. Generators communicate multiple end offsets and support
-        # the needed backtracking.
+        if not isinstance(value, Sequence):
+            raise Mismatch
+        if isinstance(value, deque):
+            value = tuple(value)
+        end = search(matcher, value, self, full=full)
+        if end is None:
+            raise Mismatch
+        state = matcher._state
+        if state.depth == 1 and state.full is not None:
+            state.end = end
+            return
+        return _slice(value, 0, end)
 
-        def visit(pattern, index, offset, count):
-            len_pattern = len(pattern)
 
-            if index == len_pattern:
-                yield offset
-                return
-
-            item = pattern[index]
-
-            if isinstance(item, Repeat):
-                if count > item.max:
-                    return
-
-                if item.greedy:
-                    if offset < len_value:
-                        for end in visit(item.pattern, 0, offset, count):
-                            for stop in visit(pattern, index, end, count + 1):
-                                yield stop
-
-                    if count >= item.min:
-                        for stop in visit(pattern, index + 1, offset, 0):
-                            yield stop
-                else:
-                    if count >= item.min:
-                        for stop in visit(pattern, index + 1, offset, 0):
-                            yield stop
-
-                    if offset < len_value:
-                        for end in visit(item.pattern, 0, offset, count):
-                            for stop in visit(pattern, index, end, count + 1):
-                                yield stop
-
-                return
-
-            elif isinstance(item, Group):
-                for end in visit(item.pattern, 0, offset, 0):
-                    if item.name is None:
-                        for stop in visit(pattern, index + 1, end, 0):
-                            yield stop
-                    else:
-                        segment = value[offset:end]
-                        names.push()
-
-                        try:
-                            name_store(names, item.name, segment)
-                        except Mismatch:
-                            names.undo()
-                        else:
-                            for stop in visit(pattern, index + 1, end, 0):
-                                yield stop
-
-                            names.undo()
-
-                return
-
-            elif isinstance(item, Either):
-                for option in item.options:
-                    for end in visit(option, 0, offset, 0):
-                        for stop in visit(pattern, index + 1, end, 0):
-                            yield stop
-                return
-
-            elif isinstance(item, Exclude):
-                for option in item.options:
-                    for end in visit(option, 0, offset, 0):
-                        return
-
-                for end in visit(pattern, index + 1, offset + 1, 0):
-                    yield end
-
-            else:
-                if offset >= len_value:
-                    return
-
-                names.push()
-
-                try:
-                    matcher.visit(value[offset], item)
-                except Mismatch:
-                    pass
-                else:
-                    for end in visit(pattern, index + 1, offset + 1, 0):
-                        yield end
-
-                names.undo()
-
-                return
-
-        for end in visit(self, 0, 0, 0):
-            if not full or end == len_value:
-                return value[:end]
-
-        raise Mismatch
+def _slice(value, start, end):
+    """Support sequences with integer indexing but no slicing."""
+    try:
+        return value[start:end]
+    except TypeError:
+        return tuple(value[i] for i in range(start, end))
 
 
 def make_tuple(value):
@@ -316,10 +239,13 @@ class PatternMixin(APattern):
         return that.__rmul__(self)
 
     def __getattr__(self, name):
-        return getattr(self._details, name)
+        if name.startswith('__'):
+            raise AttributeError(name)
+        details = object.__getattribute__(self, '_details')
+        return getattr(details, name)
 
     def __repr__(self):
-        pairs = zip(self._details.__slots__, self._details)
+        pairs = zip(self._details._fields, self._details)
         tokens = ('%s=%s' % (name, repr(value)) for name, value in pairs)
         return '%s(%s)' % (type(self).__name__, ', '.join(tokens))
 
@@ -375,8 +301,7 @@ def sequence(value):
     return value if isinstance(value, Sequence) else (value,)
 
 
-class _Repeat(_Record):
-    __slots__ = 'pattern', 'min', 'max', 'greedy'
+_Repeat = namedtuple('_Repeat', ('pattern', 'min', 'max', 'greedy'))
 
 
 class Repeat(PatternMixin):
@@ -404,7 +329,11 @@ class Repeat(PatternMixin):
     """
 
     def __init__(self, pattern=(), min=0, max=infinity, greedy=True):
-        self._details = _Repeat(pattern, min, max, greedy)
+        if not isinstance(min, int) or (max != infinity and not isinstance(max, int)):
+            raise TypeError('repeat bounds must be integers or an infinite maximum')
+        if min < 0 or max < min:
+            raise ValueError('repeat requires 0 <= min <= max')
+        self._details = _Repeat(sequence(pattern), min, max, greedy)
 
     def __rmul__(self, that):
         return type(self)(sequence(that), *tuple(self._details)[1:])
@@ -425,8 +354,7 @@ padding = anyone * repeat(greedy=False)
 ###############################################################################
 
 
-class _Group(_Record):
-    __slots__ = 'pattern', 'name'
+_Group = namedtuple('_Group', ('pattern', 'name'))
 
 
 class Group(PatternMixin):
@@ -446,7 +374,7 @@ class Group(PatternMixin):
     """
 
     def __init__(self, pattern=(), name=None):
-        self._details = _Group(pattern, name)
+        self._details = _Group(sequence(pattern), name)
 
     def __rmul__(self, that):
         return type(self)(sequence(that), *tuple(self._details)[1:])
@@ -463,8 +391,7 @@ group = Group()
 ###############################################################################
 
 
-class _Options(_Record):
-    __slots__ = ('options',)
+_Options = namedtuple('_Options', ('options',))
 
 
 class Options(PatternMixin):
@@ -561,7 +488,7 @@ class Binder:
     def __getattr__(self, name):
         if name == 'any':
             return anyone
-        if name in ('push', 'pop', 'reset'):
+        if name.startswith('__') or name in ('push', 'pop', 'reset'):
             raise AttributeError
         return Name(name)
 
@@ -582,21 +509,52 @@ like_errors = (
 )
 
 
+# An implicit predicate result participates in rollback like every capture,
+# but it is not an equality constraint on subsequent unnamed predicates.
+class _Implicit(Enum):
+    LAST_LIKE = 'match'
+
+
 class Like(_Record):
-    __slots__ = 'pattern', 'name'
+    """A regular expression or callable predicate and an optional capture."""
+
+    __slots__ = 'pattern', '_name', 'strict'
+
+    def __init__(self, pattern, name=_Implicit.LAST_LIKE, strict=False):
+        if not isinstance(pattern, (str, bytes, re.Pattern)) and not callable(pattern):
+            raise TypeError('like expects a regular expression or callable')
+        super().__init__(pattern, name, strict)
+
+    @property
+    def name(self):
+        return 'match' if self._name is _Implicit.LAST_LIKE else self._name
+
+    @name.setter
+    def name(self, value):
+        self._name = value
+
+    def __getitem__(self, index):
+        # Keep unpacking a Like as the original (pattern, name) pair.
+        return (self.pattern, self.name)[index]
+
+    def __getstate__(self):
+        return self.pattern, self._name, self.strict
+
+    def __eq__(self, other):
+        if not isinstance(other, Like):
+            return NotImplemented
+        return self.__getstate__() == other.__getstate__()
+
+    def __repr__(self):
+        strict = ', strict=True' if self.strict else ''
+        return f'Like({self.pattern!r}, {self.name!r}{strict})'
 
     def __match__(self, matcher, value):
         """Apply `pattern` to `value` and store result in `matcher`.
 
-        Given `pattern` is expected as `Like` instance and deconstructed by
-        attribute into `pattern` and `name`.
-
-        When `pattern` is text then it is used as a regular expression.
-
-        When `name` is None then the result is not stored in `matcher.names`.
-
-        Raises `Mismatch` if callable raises exception in `like_errors` or
-        result is falsy.
+        A falsy result raises `Mismatch`. By default exceptions listed in
+        `like_errors` also count as a mismatch. Pass `strict=True` to let
+        exceptions from a callable propagate.
 
         >>> bool(match('abcdef', like('abc.*')))
         True
@@ -605,31 +563,43 @@ class Like(_Record):
 
         """
         pattern = self.pattern
-        name = self.name
-
-        if isinstance(pattern, (str, bytes)):
-            if not isinstance(value, type(pattern)):
+        if isinstance(pattern, (str, bytes, re.Pattern)):
+            regex = re.compile(pattern)
+            if isinstance(regex.pattern, str):
+                if not isinstance(value, str):
+                    raise Mismatch
+            elif not isinstance(value, (bytes, bytearray, memoryview)):
                 raise Mismatch
-            func = functools.partial(re.match, pattern)
-        elif isinstance(pattern, re.Pattern):
-            func = pattern.match
+            state = matcher._state
+            result = (
+                regex.fullmatch(value)
+                if state.full and state.depth == 1
+                else regex.match(value)
+            )
+            if result and state.depth == 1:
+                state.end = result.end()
         else:
-            func = pattern
-
-        try:
-            result = func(value)
-        except like_errors:
-            raise Mismatch from None
+            try:
+                result = pattern(value)
+            except like_errors:
+                if self.strict:
+                    raise
+                raise Mismatch from None
 
         if not result:
-            raise Mismatch from None
+            raise Mismatch
+        if self._name is _Implicit.LAST_LIKE:
+            matcher.names[_Implicit.LAST_LIKE] = result
+        elif self.name is not None:
+            name_store(matcher.names, self.name, result)
 
-        if name is not None:
-            name_store(matcher.names, name, result)
 
+def like(pattern, name=_Implicit.LAST_LIKE, *, strict=False):
+    """Match a regex or predicate and optionally bind the truthy result.
 
-def like(pattern, name='match'):
-    """Return `Like` object with given `pattern` and `name`, default "match".
+    By default the last unnamed result is available as `bound.match`.
+    Explicit names require equality on reuse. Use `name=None` to skip
+    binding or `strict=True` to propagate errors from the callable.
 
     >>> like('abc.*')
     Like('abc.*', 'match')
@@ -637,7 +607,7 @@ def like(pattern, name='match'):
     Like('abc.*', 'prefix')
 
     """
-    return Like(pattern, name)
+    return Like(pattern, name, strict)
 
 
 ###############################################################################
@@ -885,9 +855,6 @@ def equality_action(matcher, value, pattern):
     return value
 
 
-default_cases.append(Case('equality', equality_predicate, equality_action))
-
-
 ###############################################################################
 # Match Case: sequences
 ###############################################################################
@@ -922,6 +889,20 @@ def sequence_action(matcher, value, pattern):
 
 
 default_cases.append(Case('sequences', sequence_predicate, sequence_action))
+default_cases.append(Case('equality', equality_predicate, equality_action))
+_BUILTIN_CASES = tuple((case.predicate, case.action) for case in default_cases)
+
+
+def _uses_builtin_cases(matcher):
+    """Optimizations must respect edits to a matcher's case list."""
+    return (
+        type(matcher) is Matcher
+        and len(matcher.cases) == len(_BUILTIN_CASES)
+        and all(
+            type(case) is Case and case.predicate is predicate and case.action is action
+            for case, (predicate, action) in zip(matcher.cases, _BUILTIN_CASES)
+        )
+    )
 
 
 ###############################################################################
@@ -962,7 +943,7 @@ class _NativePlan:
             else:
                 bound_value = value[start:end]
             name_store(matcher.names, key, bound_value)
-        return value[: result.end()]
+        return result.end()
 
 
 class _NativeCompiler:
@@ -1022,6 +1003,9 @@ class _NativeCompiler:
             return _NativeFragment(self.token('(?s:.)'), False)
 
         if isinstance(pattern, Repeat):
+            # Keep nested repetitions on the iterative engine.
+            if under_repeat:
+                raise _NativeUnsupported
             repeated = self.compile_sequence(
                 pattern.pattern,
                 allow_bindings=allow_bindings,
@@ -1043,26 +1027,34 @@ class _NativeCompiler:
             )
             if pattern.name is None:
                 return _NativeFragment(self.group(grouped.source), grouped.nullable)
-            if not allow_bindings or under_repeat or pattern.name in self.binding_groups:
+            if (
+                not allow_bindings
+                or under_repeat
+                or pattern.name in self.binding_groups
+            ):
                 raise _NativeUnsupported
             group_name = self.new_group(pattern.name, 'slice')
             source = (
-                self.token('(?P<%s>' % group_name)
-                + grouped.source
-                + self.token(')')
+                self.token('(?P<%s>' % group_name) + grouped.source + self.token(')')
             )
             return _NativeFragment(source, grouped.nullable)
 
         if isinstance(pattern, Either):
+            # Repeated overlapping options can produce exponentially many
+            # backtracking paths in re. The generic search can merge paths.
+            if under_repeat:
+                raise _NativeUnsupported
             options = [
                 self.compile_sequence(option, allow_bindings=False)
                 for option in pattern.options
             ]
             if not options:
                 return _NativeFragment(self.token('(?!)'), False)
-            source = self.token('(?:') + self.token('|').join(
-                option.source for option in options
-            ) + self.token(')')
+            source = (
+                self.token('(?:')
+                + self.token('|').join(option.source for option in options)
+                + self.token(')')
+            )
             return _NativeFragment(source, any(option.nullable for option in options))
 
         if isinstance(pattern, Exclude):
@@ -1095,7 +1087,8 @@ class _NativeCompiler:
             return _NativeFragment(source, False)
 
         if isinstance(pattern, Equal):
-            pattern = pattern.value
+            # Equal wraps a mutable value and compares classes as literals.
+            raise _NativeUnsupported
 
         if isinstance(pattern, type):
             if self.kind is str and pattern in (str, object):
@@ -1126,9 +1119,7 @@ class _NativeCompiler:
     def quantifier(minimum, maximum):
         if not isinstance(minimum, int) or minimum < 0:
             raise _NativeUnsupported
-        if maximum != infinity and (
-            not isinstance(maximum, int) or maximum < minimum
-        ):
+        if maximum != infinity and (not isinstance(maximum, int) or maximum < minimum):
             raise _NativeUnsupported
         if minimum == 0 and maximum == infinity:
             return '*'
@@ -1146,7 +1137,7 @@ class _NativeCompiler:
 def _compile_native_uncached(pattern, kind):
     try:
         return _NativeCompiler(kind).compile(pattern)
-    except (_NativeUnsupported, re.error, OverflowError):
+    except (_NativeUnsupported, re.error, OverflowError, RecursionError):
         return None
 
 
@@ -1155,25 +1146,14 @@ def _compile_native_cached(pattern, kind):
     return _compile_native_uncached(pattern, kind)
 
 
-_native_identity_cache = {}
-
-
 def _compile_native(pattern, kind):
     try:
         return _compile_native_cached(pattern, kind)
+    except RecursionError:
+        return None
     except TypeError:
-        # Most compound patterns contain legacy unhashable record objects.
-        # Cache those by identity while retaining the pattern itself so an id
-        # cannot be reused for a different live object.
-        key = id(pattern), kind
-        cached = _native_identity_cache.get(key)
-        if cached is not None and cached[0] is pattern:
-            return cached[1]
-        result = _compile_native_uncached(pattern, kind)
-        _native_identity_cache[key] = pattern, result
-        if len(_native_identity_cache) > 128:
-            del _native_identity_cache[next(iter(_native_identity_cache))]
-        return result
+        # An unhashable pattern may contain mutable lists or bindings.
+        return _compile_native_uncached(pattern, kind)
 
 
 ###############################################################################
@@ -1204,7 +1184,7 @@ class Match(Mapping):
 
     def __getattr__(self, attr):
         try:
-            return self._bindings[attr]
+            return object.__getattribute__(self, '_bindings')[attr]
         except KeyError:
             raise AttributeError(attr) from None
 
@@ -1228,21 +1208,43 @@ class Match(Mapping):
     def __repr__(self):
         return '%s(%r)' % (type(self).__name__, dict(self._bindings))
 
+    def __reduce__(self):
+        return type(self), (dict(self._bindings),)
+
+
+@dataclass(frozen=True, slots=True)
+class MatchResult:
+    """Bindings and exclusive end offset for a match. Scalars have no offset."""
+
+    bindings: Match
+    end: int | None
+
+
+# Contexts keep strong references to their variables. A shared variable with
+# weak keys lets short-lived matchers release their history in long-lived tasks.
+class _HistoryKey:
+    pass
+
+
+_histories = ContextVar('patternmatching_histories', default=None)
+_scopes = ContextVar('patternmatching_scopes', default=())
+
 
 class _BoundScope(ContextDecorator):
     """Restore a Bounder's history when a dynamic scope exits."""
 
     def __init__(self, bounder):
         self.bounder = bounder
-        self.tokens = []
 
     def __enter__(self):
-        token = self.bounder._state.set(self.bounder._state.get())
-        self.tokens.append(token)
+        _scopes.set(_scopes.get() + (self.bounder._history,))
         return self.bounder
 
     def __exit__(self, *exc):
-        self.bounder._state.reset(self.tokens.pop())
+        stack = _scopes.get()
+        _scopes.set(stack[:-1])
+        if self.bounder._history is not stack[-1]:
+            self.bounder._history = stack[-1]
         return False
 
     def _recreate_cm(self):
@@ -1250,6 +1252,7 @@ class _BoundScope(ContextDecorator):
 
     def __call__(self, func):
         if inspect.iscoroutinefunction(func):
+
             @functools.wraps(func)
             async def inner(*args, **kwargs):
                 with self._recreate_cm():
@@ -1283,16 +1286,44 @@ class Bounder:
         )
         if limit is not None:
             initial = initial[-limit:]
-        self._state = ContextVar('patternmatching_bound', default=initial)
+        self._initial = initial
+        self._key = _HistoryKey()
+
+    @property
+    def _history(self):
+        histories = _histories.get()
+        if histories is None:
+            return self._initial
+        return histories.get(self._key, self._initial)
+
+    @_history.setter
+    def _history(self, matches):
+        # A new task inherits the current context. Copy before modifying it.
+        previous = _histories.get()
+        histories = WeakKeyDictionary() if previous is None else previous.copy()
+        if matches is self._initial:
+            histories.pop(self._key, None)
+        else:
+            histories[self._key] = matches
+        _histories.set(histories)
+
+    def __getstate__(self):
+        return self._history, self.limit
+
+    def __setstate__(self, state):
+        matches, limit = state
+        self.__init__(matches, limit=limit)
 
     def _current(self):
         try:
-            return self._state.get()[-1]
+            return self._history[-1]
         except IndexError:
             raise LookupError('no successful match is bound') from None
 
     def __getattr__(self, attr):
         try:
+            if attr.startswith('__') or attr in ('_key', '_initial', '_history'):
+                raise AttributeError(attr)
             return getattr(self._current(), attr)
         except (LookupError, AttributeError):
             raise AttributeError(attr) from None
@@ -1319,29 +1350,29 @@ class Bounder:
             return iter(())
 
     def __len__(self):
-        return len(self._state.get())
+        return len(self._history)
 
     def push(self, match):
         """Push a successful match, discarding the oldest at the limit."""
         if not isinstance(match, Match):
             match = Match(match)
-        matches = self._state.get() + (match,)
+        matches = self._history + (match,)
         if self.limit is not None:
             matches = matches[-self.limit :]
-        self._state.set(matches)
+        self._history = matches
         return match
 
     def pop(self):
         """Pop and return the most recent match."""
-        matches = self._state.get()
+        matches = self._history
         if not matches:
             raise IndexError('pop from empty Bounder')
-        self._state.set(matches[:-1])
+        self._history = matches[:-1]
         return matches[-1]
 
     def reset(self):
         """Clear all matches in the current execution context."""
-        self._state.set(())
+        self._history = ()
 
     def scope(self):
         """Return a context manager/decorator that restores prior history."""
@@ -1350,7 +1381,7 @@ class Bounder:
     def __repr__(self):
         return '%s(%r, limit=%r)' % (
             type(self).__name__,
-            list(self._state.get()),
+            list(self._history),
             self.limit,
         )
 
@@ -1361,19 +1392,37 @@ class Bounder:
 
 
 class MapStack(Mapping):
+    """Working bindings with checkpoints for backtracking."""
+
     def __init__(self, maps=()):
         self._maps = list(maps) or [{}]
+
+    def checkpoint(self):
+        """Remember the current frame before trying alternatives."""
+        return len(self._maps)
+
+    def rollback(self, depth):
+        """Drop all frames created after a checkpoint."""
+        del self._maps[depth:]
+
+    def commit(self, depth):
+        """Merge the winning path into its caller's frame."""
+        frame = self._maps[depth - 1]
+        for mapping in self._maps[depth:]:
+            frame.update(mapping)
+        self.rollback(depth)
 
     def push(self):
         self._maps.append({})
 
     def pull(self):
-        _maps = self._maps
-        mapping = _maps.pop()
-        accumulator = _maps[-1]
-        accumulator.update(mapping)
+        mapping = self.undo()
+        self._maps[-1].update(mapping)
 
     def undo(self):
+        """Discard a pushed frame, retaining the base mapping."""
+        if len(self._maps) == 1:
+            raise IndexError('cannot remove the base binding frame')
         return self._maps.pop()
 
     def __getitem__(self, key):
@@ -1392,19 +1441,13 @@ class MapStack(Mapping):
         return self._maps[-1].pop(key, default)
 
     def __iter__(self):
-        keys = {}
-        for mapping in self._maps:
-            keys.update((key, None) for key in mapping)
-        return iter(keys)
+        return iter(self.copy())
 
     def __len__(self):
-        return len(dict.fromkeys(key for mapping in self._maps for key in mapping))
+        return len(self.copy())
 
     def __repr__(self):
         return '%s(%r)' % (type(self).__name__, self._maps)
-
-    def get(self, key, default=None):
-        return self[key] if key in self else default
 
     def __contains__(self, key):
         return any(key in mapping for mapping in reversed(self._maps))
@@ -1413,7 +1456,10 @@ class MapStack(Mapping):
         return any(self._maps)
 
     def copy(self):
-        return dict(self)
+        snapshot = {}
+        for mapping in self._maps:
+            snapshot.update(mapping)
+        return snapshot
 
     def reset(self):
         del self._maps[1:]
@@ -1423,6 +1469,27 @@ class MapStack(Mapping):
 ###############################################################################
 # Matcher objects put it all together.
 ###############################################################################
+
+
+class MatchLimitError(RuntimeError):
+    """The search exhausted its step budget before deciding the match."""
+
+
+class _State:
+    def __init__(self, full=None, remaining=None):
+        # Standalone visit() calls need the action's return value. Only
+        # peek() sets a prefix/full mode and collects the end offset.
+        self.names = MapStack()
+        self.depth = 0
+        self.full = full
+        self.end = None
+        self.remaining = remaining
+
+    def tick(self):
+        if self.remaining is not None:
+            if not self.remaining:
+                raise MatchLimitError('match step limit exceeded')
+            self.remaining -= 1
 
 
 class Matcher:
@@ -1446,69 +1513,120 @@ class Matcher:
 
     """
 
-    def __init__(self, cases=None, *, bound_limit=10, native=True):
-        self.cases = default_cases if cases is None else cases
+    def __init__(self, cases=None, *, bound_limit=10, native=True, max_steps=None):
+        if max_steps is not None and (not isinstance(max_steps, int) or max_steps < 1):
+            raise ValueError('max_steps must be a positive integer or None')
+        self.max_steps = max_steps
+        self.cases = (
+            [Case(*case) for case in default_cases] if cases is None else list(cases)
+        )
         self.bound = Bounder(limit=bound_limit)
         self.native = native and cases is None
         self._names = ContextVar('patternmatching_names', default=None)
 
+    def __getstate__(self):
+        state = vars(self).copy()
+        del state['_names']
+        return state
+
+    def __setstate__(self, state):
+        vars(self).update(state)
+        self._names = ContextVar('patternmatching_names', default=None)
+
+    @property
+    def _state(self):
+        state = self._names.get()
+        if state is None:
+            raise RuntimeError('no match is currently in progress')
+        return state
+
     @property
     def names(self):
-        names = self._names.get()
-        if names is None:
-            raise RuntimeError('no match is currently in progress')
-        return names
+        return self._state.names
 
     def match(self, value, pattern):
         """Match from the beginning and return `Match` or `None`."""
-        return self._run(value, pattern, full=False)
+        return self._publish(self.peek(value, pattern))
 
     def fullmatch(self, value, pattern):
-        """Match an entire generic sequence and return `Match` or `None`."""
-        return self._run(value, pattern, full=True)
+        """Require the whole input and return `Match` or `None`."""
+        return self._publish(self.peek(value, pattern, full=True))
 
-    def _run(self, value, pattern, *, full):
-        names = MapStack()
-        token = self._names.set(names)
+    def _publish(self, result):
+        if result is not None:
+            return self.bound.push(result.bindings)
+        return None
+
+    def peek(self, value, pattern, *, full=False):
+        """Return bindings and the exclusive end offset without changing history.
+
+        The offset is None for scalars. A mismatch returns None. Use full=True
+        to require complete consumption by a sequence expression or regex.
+        """
+        state = _State(full=bool(full), remaining=self.max_steps)
+        token = self._names.set(state)
         try:
-            native_plan = None
-            native_candidate = (
-                self.native
-                and isinstance(value, (str, bytes))
-                and isinstance(pattern, APattern)
-                and not isinstance(pattern, Anyone)
-            )
-            if native_candidate:
-                kind = str if isinstance(value, str) else bytes
-                native_plan = _compile_native(pattern, kind)
+            # A predicate can re-enter this matcher and publish its own result.
+            with self.bound.scope():
+                native_plan = None
+                if (
+                    self.native
+                    and self.max_steps is None
+                    and type(value) in (str, bytes)
+                    and isinstance(pattern, APattern)
+                    and not isinstance(pattern, Anyone)
+                    and _uses_builtin_cases(self)
+                ):
+                    native_plan = _compile_native(pattern, type(value))
 
-            if native_plan is not None:
-                native_plan.apply(self, value, full=full)
-            elif full and isinstance(pattern, APattern) and not isinstance(
-                pattern, Anyone
-            ):
-                pattern._match(self, value, full=True)
-            else:
-                self.visit(value, pattern)
+                if native_plan is not None:
+                    state.end = native_plan.apply(self, value, full=full)
+                else:
+                    self.visit(value, pattern)
+                if state.end is None and isinstance(value, Sequence):
+                    state.end = len(value)
+                bindings = state.names.copy()
+                if _Implicit.LAST_LIKE in bindings:
+                    bindings.setdefault('match', bindings.pop(_Implicit.LAST_LIKE))
+                return MatchResult(Match(bindings), state.end)
         except Mismatch:
             return None
-        else:
-            result = Match(names.copy())
-            self.bound.push(result)
-            return result
         finally:
             self._names.reset(token)
 
     def visit(self, value, pattern):
-        for _, predicate, action in self.cases:
-            if predicate(self, value, pattern):
-                return action(self, value, pattern)
-        raise Mismatch
+        """Dispatch a subpattern, raising Mismatch on failure."""
+        state = self._names.get()
+        if state is None:
+            # Direct visits return the action's value without publishing it.
+            token = self._names.set(_State(remaining=self.max_steps))
+            try:
+                return self.visit(value, pattern)
+            finally:
+                self._names.reset(token)
+        state.tick()
+        # A hook may handle a failed subpattern and try something else.
+        # Commit only after its action has returned successfully.
+        names = state.names
+        mark = names.checkpoint()
+        names.push()
+        state.depth += 1
+        try:
+            for _, predicate, action in self.cases:
+                if predicate(self, value, pattern):
+                    result = action(self, value, pattern)
+                    names.commit(mark)
+                    return result
+            raise Mismatch
+        finally:
+            names.rollback(mark)
+            state.depth -= 1
 
 
 matcher = Matcher()
 match = matcher.match
 fullmatch = matcher.fullmatch
+peek = matcher.peek
 bound = matcher.bound
 
 
@@ -1518,7 +1636,8 @@ bound = matcher.bound
 
 # fmt: off
 __all__ = [
-    'Matcher', 'Mismatch', 'Match', 'match', 'fullmatch',
+    'Matcher', 'Case', 'Mismatch', 'MatchLimitError',
+    'Match', 'MatchResult', 'match', 'fullmatch', 'peek',
     'Name', 'Binder', 'bind', 'Bounder', 'bound',
     'Like', 'like', 'like_errors',
     'RecordPattern', 'record', 'Equal', 'equal',
@@ -1530,8 +1649,8 @@ __all__ = [
 # fmt: on
 
 __title__ = 'patternmatching'
-__version__ = '4.0.1'
-__build__ = 0x040000
+__version__ = '4.1.0'
+__build__ = 0x040100
 __author__ = 'Grant Jenks'
 __license__ = 'Apache 2.0'
 __copyright__ = '2015-2026, Grant Jenks'

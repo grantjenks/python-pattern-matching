@@ -147,11 +147,18 @@ leak partial bindings into another alternative or result.
 
 ### Predicates and regular expressions
 
-`like(pattern, name="match")` applies a callable to the value. A falsy result,
-or a common attribute/lookup/type/value error, is a mismatch. A truthy result is
-bound under `name`; pass `name=None` when no result is needed.
+`like(predicate)` applies a callable to the value. A falsy result or an
+exception listed in `like_errors` counts as a mismatch. Use `strict=True`
+to let exceptions from the callable propagate.
 
-Strings, bytes, and compiled `re.Pattern` values use `re.match` semantics:
+The last successful unnamed predicate on the winning path supplies
+`result.match`. An explicit binding named `"match"` takes precedence.
+Use `like(predicate, name="score")` to require equal results each time you
+reuse that name, or `name=None` to skip the capture.
+
+Strings, bytes, and compiled regular expressions use `re.match` semantics.
+At the top level, `fullmatch(value, like(regex))` requires the entire input
+to match the regex.
 
 ```python
 from patternmatching import like
@@ -180,7 +187,7 @@ pattern = (
 )
 
 result = match(events, pattern)
-assert result.values == [1, 2, 3]
+assert result["values"] == [1, 2, 3]
 ```
 
 `match()` starts at offset zero and may consume only a prefix, like `re.match`.
@@ -195,6 +202,28 @@ assert fullmatch("abc", pattern) is None
 assert fullmatch("ab", pattern) == {"prefix": "ab"}
 ```
 
+### Previewing a match
+
+Use `peek()` to try a pattern without changing `bound`. A successful preview
+returns a `MatchResult` with the same immutable `bindings` as `match()` and
+the exclusive `end` offset. A mismatch returns `None`. Set `full=True` to
+require the entire input.
+
+```python
+from patternmatching import peek
+
+assert match("saved", bind.label)
+preview = peek("abc", "ab" * group("prefix"))
+assert preview is not None
+assert preview.bindings == {"prefix": "ab"}
+assert preview.end == 2
+assert peek("abc", "ab" * group("prefix"), full=True) is None
+assert bound.label == "saved"
+```
+
+A zero-length match has `end == 0`. A successful match on a scalar has
+`end is None`. For an exact sequence match, `end` is the sequence length.
+
 ### Sequence helper vocabulary
 
 - `anyone` matches one object.
@@ -208,8 +237,10 @@ assert fullmatch("ab", pattern) == {"prefix": "ab"}
 - `pattern * group(name)` captures the matching slice.
 - `left + right` concatenates sequence patterns.
 
-Multiplication binds more tightly than concatenation, so parentheses often make
-intent clearer:
+Repeat bounds must be nonnegative integers with `min <= max`. The maximum
+can also be infinite. A repeated pattern that consumes no input can satisfy its
+minimum without looping forever. Parentheses make the order of repetition,
+capture, and concatenation clear.
 
 ```python
 pattern = ["("] + (int * repeat(min=1)) * group("items") + [")"]
@@ -219,9 +250,9 @@ pattern = ["("] + (int * repeat(min=1)) * group("items") + [")"]
 
 When a regex-like helper pattern is applied to `str` or `bytes`, the matcher
 conservatively translates the complete supported pattern to Python's `re`
-engine. Translation is cached. Supported patterns include literals, `anyone`,
-repetition, non-binding alternatives and exclusions, captures, and simple
-bindings/backreferences.
+engine. Hashable patterns can reuse cached translations. The supported subset
+includes literals, `anyone`, repetition, non-binding alternatives and
+exclusions, captures, and simple bindings and backreferences.
 
 The optimization is all-or-nothing. If any part cannot be represented with the
 same semantics—for example an arbitrary predicate—the library runs the generic
@@ -229,10 +260,19 @@ engine for the whole pattern. There is no mixed execution and no semantic
 approximation. Custom matchers may disable translation with
 `Matcher(native=False)`.
 
+### Limiting search work
+
+`Matcher(max_steps=10_000)` uses the generic engine and limits each call to
+10,000 dispatch and search steps. Exhausting the budget raises
+`MatchLimitError` and leaves the previous bindings intact. The default
+`max_steps=None` allows unlimited steps. A step budget does not limit elapsed
+time or work inside user callbacks or regular expressions passed to `like()`.
+
 ## Match results and ambient bindings
 
-Every successful call returns a `Match` and pushes that same object onto the
-matcher's `bound` history. The default history keeps the ten latest successes.
+Successful `match()` and `fullmatch()` calls return a `Match` and push that
+same object onto the matcher's `bound` history. The default history keeps the
+ten latest successes. Failed matches and `peek()` leave history unchanged.
 
 ```python
 from patternmatching import Matcher
@@ -305,10 +345,11 @@ only for the default case set.
 
 ## Development
 
-Run the supported Python matrix with Nox and uv:
+Run the test suite locally with uv. GitHub Actions runs it on Python 3.11
+through 3.15.
 
 ```console
-uvx nox -s tests
+uv run --frozen --extra dev pytest
 ```
 
 The tests include doctests, v4 behavior and concurrency coverage, native/generic

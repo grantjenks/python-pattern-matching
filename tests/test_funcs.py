@@ -78,10 +78,10 @@ def test_basic():
 
     results = list(zip(values, cases))
 
-    random.seed(0)
+    rng = random.Random(0)
 
     for _ in range(1000):
-        random.shuffle(results)
+        rng.shuffle(results)
         for value, result in results:
             assert match_basic(value) == result
 
