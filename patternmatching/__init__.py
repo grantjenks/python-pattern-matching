@@ -1649,8 +1649,8 @@ __all__ = [
 # fmt: on
 
 __title__ = 'patternmatching'
-__version__ = '4.1.0'
-__build__ = 0x040100
+__version__ = '4.1.1'
+__build__ = 0x040101
 __author__ = 'Grant Jenks'
 __license__ = 'Apache 2.0'
 __copyright__ = '2015-2026, Grant Jenks'
